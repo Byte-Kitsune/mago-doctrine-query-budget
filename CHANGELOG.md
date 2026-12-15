@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Native engine: evaluate each shared service method once per analysis instead of once per entrypoint. Context-free method and function estimates are reused across entrypoints; results that depend on the call stack (recursion, depth or work limits), on callables, generators or composite arguments are evaluated again. Reports are unchanged; on a synthetic project with 1,000 controller actions over six service layers the analysis drops from 375 s to 12 s.
+- Native engine: cache Mago expression types per analysis session instead of per entrypoint (972k → 17k PHP round-trips on that project) and resolve parent classes and interfaces through a case-insensitive index instead of a linear scan.
+
 ## 1.2.1 — 2026-12-08
 
 - Shared engine 0.4.1 (assets from Architecture Graph v1.4.1): the native syntax frontend now emits enums, `match`, `for`/`switch`, `echo` and language constructs, casts, all operators, interpolated strings/heredocs, anonymous classes, list destructuring and more. Engine 0.4.0 rejected such files as "PHP parse failed".

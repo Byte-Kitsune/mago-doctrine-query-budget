@@ -51,6 +51,11 @@ enum Callable {
     },
 }
 
+/// Context-free method and function estimates of one project session, shared by its entrypoints.
+/// The value holds the estimate and the work units its evaluation counted.
+pub type Memo = std::collections::HashMap<String, (Estimate, usize)>;
+const MAX_MEMO_ENTRIES: usize = 200_000;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Estimate {
     pub lower: i64,
@@ -132,6 +137,11 @@ pub struct Program {
     pub adapted_traits: BTreeMap<String, bool>,
     #[serde(default)]
     pub ambiguous_functions: BTreeMap<String, bool>,
+    /// Case-insensitive lookup indexes, built on first use and reset whenever sources are indexed.
+    #[serde(skip)]
+    parent_index: std::cell::OnceCell<std::collections::HashMap<String, String>>,
+    #[serde(skip)]
+    interface_index: std::cell::OnceCell<std::collections::HashMap<String, Vec<String>>>,
 }
 
 fn kind(node: &Value) -> &str {
@@ -231,10 +241,31 @@ impl Program {
             .collect()
     }
     fn parent(&self, class: &str) -> Option<&String> {
-        self.parents
-            .iter()
-            .find(|(owner, _)| owner.eq_ignore_ascii_case(class))
-            .map(|(_, parent)| parent)
+        // The first declaration in key order wins, as with a case-insensitive scan of `parents`.
+        self.parent_index
+            .get_or_init(|| {
+                let mut index = std::collections::HashMap::with_capacity(self.parents.len());
+                for (owner, parent) in &self.parents {
+                    index
+                        .entry(owner.to_ascii_lowercase())
+                        .or_insert_with(|| parent.clone());
+                }
+                index
+            })
+            .get(&class.to_ascii_lowercase())
+    }
+    fn interfaces_of(&self, class: &str) -> Option<&Vec<String>> {
+        self.interface_index
+            .get_or_init(|| {
+                let mut index = std::collections::HashMap::with_capacity(self.interfaces.len());
+                for (owner, interfaces) in &self.interfaces {
+                    index
+                        .entry(owner.to_ascii_lowercase())
+                        .or_insert_with(|| interfaces.clone());
+                }
+                index
+            })
+            .get(&class.to_ascii_lowercase())
     }
     fn api_type(&self, class: &str) -> Option<String> {
         let known = [
@@ -269,11 +300,7 @@ impl Program {
             if let Some(parent) = self.parent(&next) {
                 queue.push(parent.clone());
             }
-            if let Some((_, interfaces)) = self
-                .interfaces
-                .iter()
-                .find(|(owner, _)| owner.eq_ignore_ascii_case(&next))
-            {
+            if let Some(interfaces) = self.interfaces_of(&next) {
                 queue.extend(interfaces.iter().cloned());
             }
         }
@@ -358,6 +385,9 @@ pub struct Evaluator<'a, F: FnMut(&str, &Value) -> Value> {
     callback: F,
     consume_generator: bool,
     consumed: Vec<std::sync::Arc<Deferred>>,
+    memo: Option<&'a mut Memo>,
+    /// Set when a result depended on the caller's context (call stack, depth or work limits).
+    context_sensitive: bool,
 }
 impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
     pub fn new(program: &'a Program, assume_scalar: bool, callback: F) -> Self {
@@ -371,7 +401,64 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
             callback,
             consume_generator: false,
             consumed: Vec::new(),
+            memo: None,
+            context_sensitive: false,
         }
+    }
+    /// Reuse estimates across entrypoints of the same immutable project session.
+    pub fn with_memo(mut self, memo: &'a mut Memo) -> Self {
+        self.memo = Some(memo);
+        self
+    }
+    /// A memo key exists only for calls whose result is fully determined by the callee and plain argument facts.
+    fn memo_key(&self, target: &str, arguments: &[Bound]) -> Option<String> {
+        if self.memo.is_none() || self.bound_depth != 0 || self.consume_generator {
+            return None;
+        }
+        let mut key = format!("{}\0{target}", u8::from(self.assume_scalar));
+        for argument in arguments {
+            if argument.callable.is_some()
+                || argument.element.is_some()
+                || argument.members.is_some()
+                || argument.deferred.is_some()
+                || argument.reflection.is_some()
+                || argument.properties.is_some()
+            {
+                return None;
+            }
+            key.push_str(&format!(
+                "\0{:?}|{:?}|{:?}|{}",
+                argument.argument_name, argument.object, argument.count, argument.scalar
+            ));
+        }
+        Some(key)
+    }
+    fn memoized(
+        &mut self,
+        key: Option<String>,
+        evaluate: impl FnOnce(&mut Self) -> Estimate,
+    ) -> Estimate {
+        let Some(key) = key else {
+            return evaluate(self);
+        };
+        if let Some((estimate, visits)) = self.memo.as_ref().and_then(|memo| memo.get(&key))
+            && self.visits + visits <= 25_000
+        {
+            self.visits += visits;
+            return estimate.clone();
+        }
+        let outer = std::mem::replace(&mut self.context_sensitive, false);
+        let before = self.visits;
+        let estimate = evaluate(self);
+        let sensitive = self.context_sensitive;
+        self.context_sensitive = outer || sensitive;
+        if !sensitive && let Some(memo) = self.memo.as_deref_mut() {
+            if memo.len() >= MAX_MEMO_ENTRIES {
+                memo.clear();
+            }
+            memo.insert(key, (estimate.clone(), self.visits - before));
+        }
+        estimate
     }
     pub fn method(&mut self, class: &str, method: &str, stack: &[String]) -> Estimate {
         self.method_bound(class, method, stack, &[])
@@ -383,8 +470,21 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
         stack: &[String],
         arguments: &[Bound],
     ) -> Estimate {
+        let key = self.memo_key(&method_key(class, method), arguments);
+        self.memoized(key, |this| {
+            this.method_bound_uncached(class, method, stack, arguments)
+        })
+    }
+    fn method_bound_uncached(
+        &mut self,
+        class: &str,
+        method: &str,
+        stack: &[String],
+        arguments: &[Bound],
+    ) -> Estimate {
         self.visits += 1;
         if self.visits > 25_000 {
+            self.context_sensitive = true;
             return Estimate::unknown("analysis work limit".into());
         }
         let key = method_key(class, method);
@@ -396,6 +496,7 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
             return Estimate::unknown(format!("unresolved abstract method {class}::{method}"));
         }
         if stack.contains(&key) {
+            self.context_sensitive = true;
             if self.uncertain_callback > 0 {
                 return Estimate::unknown(format!(
                     "callback recursion has unknown invocation bound: {key}"
@@ -416,6 +517,7 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
             };
         }
         if stack.len() >= 48 {
+            self.context_sensitive = true;
             return Estimate::unknown("call depth limit".into());
         }
         let mut next = stack.to_vec();
@@ -457,8 +559,23 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
         stack: &[String],
         arguments: &[Bound],
     ) -> Estimate {
+        let key = self.memo_key(
+            &format!("function:{}", function_name.to_ascii_lowercase()),
+            arguments,
+        );
+        self.memoized(key, |this| {
+            this.function_bound_uncached(function_name, stack, arguments)
+        })
+    }
+    fn function_bound_uncached(
+        &mut self,
+        function_name: &str,
+        stack: &[String],
+        arguments: &[Bound],
+    ) -> Estimate {
         self.visits += 1;
         if self.visits > 25_000 {
+            self.context_sensitive = true;
             return Estimate::unknown("analysis work limit".into());
         }
         let program = self.program;
@@ -467,6 +584,7 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
         };
         let key = format!("function:{}", string(&model["name"]).to_ascii_lowercase());
         if stack.contains(&key) {
+            self.context_sensitive = true;
             if self.uncertain_callback > 0 {
                 return Estimate::unknown(format!(
                     "callback recursion has unknown invocation bound: {key}"
@@ -487,6 +605,7 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
             };
         }
         if stack.len() >= 48 {
+            self.context_sensitive = true;
             return Estimate::unknown("call depth limit".into());
         }
         let mut next = stack.to_vec();
@@ -532,6 +651,7 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
         for stmt in statements {
             self.visits += 1;
             if self.visits > 25_000 {
+                self.context_sensitive = true;
                 return sum.plus(Estimate::unknown("analysis work limit".into()));
             }
             match kind(stmt) {
@@ -784,6 +904,7 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
     ) -> Estimate {
         self.visits += 1;
         if self.visits > 25_000 {
+            self.context_sensitive = true;
             return Estimate::unknown("analysis work limit".into());
         }
         match kind(expr) {
@@ -1157,6 +1278,7 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
     }
     fn bound(&mut self, node: &Value, class: &str, file: &str, env: &Scope) -> Bound {
         if self.bound_depth >= 48 {
+            self.context_sensitive = true;
             return Bound::default();
         }
         self.bound_depth += 1;
@@ -2939,6 +3061,8 @@ impl Program {
         bindings: &Env,
         constructor_bindings: &BTreeMap<String, BTreeMap<String, Option<String>>>,
     ) -> Vec<Value> {
+        self.parent_index.take();
+        self.interface_index.take();
         fn functions(program: &mut Program, nodes: &[Value], file: &str) {
             for node in nodes {
                 if kind(node) == "Stmt_Namespace" {
@@ -3232,6 +3356,80 @@ mod tests {
                 assert!(array(&method["stmts"]).is_empty());
             }
         }
+    }
+
+    #[test]
+    fn shared_memo_matches_fresh_evaluation_and_skips_context_sensitive_results() {
+        let source = r#"<?php
+        namespace Sample;
+        use Doctrine\DBAL\Connection;
+        final class Repository {
+            public function __construct(private readonly Connection $db) {}
+            public function load(int $id): void { $this->db->executeQuery('SELECT 1'); }
+        }
+        final class Shared {
+            public function __construct(private readonly Repository $repository) {}
+            public function run(): void { $this->repository->load(1); $this->repository->load(2); }
+            public function each(array $ids): void { foreach ($ids as $id) { $this->repository->load($id); } }
+        }
+        final class First {
+            public function __construct(private readonly Shared $shared) {}
+            public function index(): void { $this->shared->run(); $this->shared->each([1, 2, 3]); }
+        }
+        final class Second {
+            public function __construct(private readonly Shared $shared) {}
+            public function index(): void { $this->shared->run(); }
+        }
+        final class Ping {
+            public function __construct(private readonly Pong $pong) {}
+            public function a(): void { $this->pong->b(); }
+        }
+        final class Pong {
+            public function __construct(private readonly Ping $ping) {}
+            public function b(): void { $this->ping->a(); }
+        }
+        "#;
+        let mut program = Program::default();
+        program.index_source(
+            crate::syntax::parse(source).unwrap(),
+            "Sample.php",
+            &Env::new(),
+            &BTreeMap::new(),
+        );
+        let entrypoints = [
+            ("Sample\\First", "index"),
+            ("Sample\\Second", "index"),
+            ("Sample\\Ping", "a"),
+            ("Sample\\Pong", "b"),
+            ("Sample\\Shared", "run"),
+        ];
+        let mut memo = Memo::new();
+        for (class, method) in entrypoints {
+            let fresh =
+                Evaluator::new(&program, false, |_, _| Value::Null).method(class, method, &[]);
+            let shared = Evaluator::new(&program, false, |_, _| Value::Null)
+                .with_memo(&mut memo)
+                .method(class, method, &[]);
+            assert_eq!(
+                serde_json::to_value(&fresh).unwrap(),
+                serde_json::to_value(&shared).unwrap(),
+                "{class}::{method}"
+            );
+        }
+        assert!(
+            memo.contains_key("0\0sample\\shared::run"),
+            "{:?}",
+            memo.keys().collect::<Vec<_>>()
+        );
+        // Recursive paths depend on the caller's stack and must be evaluated again.
+        assert!(
+            memo.keys()
+                .all(|key| !key.contains("ping::a") && !key.contains("pong::b"))
+        );
+        let second = Evaluator::new(&program, false, |_, _| Value::Null)
+            .with_memo(&mut memo)
+            .method("Sample\\Second", "index", &[]);
+        assert_eq!((second.lower, second.upper), (2, Some(2)));
     }
 
     #[test]

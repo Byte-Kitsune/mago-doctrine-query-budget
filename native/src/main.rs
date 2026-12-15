@@ -38,7 +38,13 @@ type ProjectSession = (
     mago_extension_engine::budget::Program,
     std::collections::BTreeMap<String, String>,
     std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<String>>>,
+    // Expression metadata from the PHP host for this session's immutable analysis snapshot.
+    HashMap<(String, i64, i64), Value>,
+    // Estimates shared by all entrypoints of the session; cleared whenever the program changes.
+    mago_extension_engine::budget::Memo,
 );
+
+const MAX_METADATA_ENTRIES: usize = 1_000_000;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("--version") {
@@ -85,13 +91,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             request.program.ok_or("Missing program")?,
                             request.bindings.unwrap_or_default(),
                             request.constructor_bindings.unwrap_or_default(),
+                            HashMap::new(),
+                            HashMap::new(),
                         ),
                     );
                     json!({"schema":"1","result":{}})
                 }
                 Ok(request) if request.op == "framework-hook-classes" => {
                     let session = request.session.unwrap_or_else(|| "legacy".into());
-                    let (program, _, _) = sessions
+                    let (program, _, _, _, _) = sessions
                         .get(&session)
                         .ok_or("Missing native project session")?;
                     let contracts = request
@@ -106,9 +114,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let source = request.source.ok_or("Missing source")?;
                     let file = request.file.ok_or("Missing source location")?;
                     let session = request.session.unwrap_or_else(|| "legacy".into());
-                    let (program, bindings, constructor_bindings) = sessions
+                    let (program, bindings, constructor_bindings, _, memo) = sessions
                         .get_mut(&session)
                         .ok_or("Missing native project session")?;
+                    memo.clear();
                     match mago_extension_engine::syntax::parse(&source) {
                         Ok(nodes) => {
                             let metadata =
@@ -120,9 +129,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Ok(request) if request.op == "index-budget-nodes" => {
                     let session = request.session.unwrap_or_else(|| "legacy".into());
-                    let (program, bindings, constructors) = sessions
+                    let (program, bindings, constructors, _, memo) = sessions
                         .get_mut(&session)
                         .ok_or("Missing project session")?;
+                    memo.clear();
                     let metadata = program.index_source(
                         request.nodes.ok_or("Missing node fallback")?,
                         request.file.as_deref().ok_or("Missing fallback location")?,
@@ -134,9 +144,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(request) if request.op.starts_with("add-budget-") => {
                     let models = request.models.ok_or("Missing model batch")?;
                     let session = request.session.unwrap_or_else(|| "legacy".into());
-                    let (program, _, _) = sessions
+                    let (program, _, _, _, memo) = sessions
                         .get_mut(&session)
                         .ok_or("Missing native project session")?;
+                    memo.clear();
                     let target = match request.op.as_str() {
                         "add-budget-methods" => &mut program.methods,
                         "add-budget-traits" => &mut program.trait_methods,
@@ -197,11 +208,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Ok(request) if request.op == "budget" => {
+                    let session = request.session.unwrap_or_else(|| "legacy".into());
+                    let (program, _, _, metadata, memo) = sessions
+                        .get_mut(&session)
+                        .ok_or("Missing native project session")?;
+                    let program = &*program;
                     let mut callback = |file: &str, node: &Value| -> Value {
                         let start = node["attributes"]["startFilePos"].as_i64().unwrap_or(-1);
                         let end = node["attributes"]["endFilePos"].as_i64().unwrap_or(-1);
                         if start < 0 || end < start {
                             return Value::Null;
+                        }
+                        let key = (file.to_owned(), start, end);
+                        if let Some(value) = metadata.get(&key) {
+                            return value.clone();
                         }
                         let query = json!({"schema":"1","callback":{"file":file,"start":start,"end":end+1}});
                         if serde_json::to_writer(&mut output, &query).is_err()
@@ -219,20 +239,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         {
                             return Value::Null;
                         }
-                        serde_json::from_str::<Value>(&response)
+                        let Some(value) = serde_json::from_str::<Value>(&response)
                             .ok()
                             .and_then(|reply| reply.get("callback_result").cloned())
-                            .unwrap_or(Value::Null)
+                        else {
+                            return Value::Null;
+                        };
+                        if metadata.len() >= MAX_METADATA_ENTRIES {
+                            metadata.clear();
+                        }
+                        metadata.insert(key, value.clone());
+                        value
                     };
-                    let session = request.session.unwrap_or_else(|| "legacy".into());
-                    let (program, _, _) = sessions
-                        .get(&session)
-                        .ok_or("Missing native project session")?;
                     let mut evaluator = mago_extension_engine::budget::Evaluator::new(
                         program,
                         request.assume_scalar,
                         &mut callback,
-                    );
+                    )
+                    .with_memo(memo);
                     let estimate = if let Some(function) = request.function {
                         evaluator.function(&function, &[])
                     } else {
