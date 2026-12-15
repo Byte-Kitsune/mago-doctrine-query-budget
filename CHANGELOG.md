@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Native engine: buffer responses instead of writing them through the 1 KiB line buffer, and stop deep-copying results into the response envelope (syntax trees reach PHP about three times faster). Building PHP syntax nodes from the engine is about three times faster (per-class prototypes are cloned instead of reflected per node).
 - Native engine: evaluate each shared service method once per analysis instead of once per entrypoint. Context-free method and function estimates are reused across entrypoints; results that depend on the call stack (recursion, depth or work limits), on callables, generators or composite arguments are evaluated again. Reports are unchanged; on a synthetic project with 1,000 controller actions over six service layers the analysis drops from 375 s to 12 s.
 - Native engine: cache Mago expression types per analysis session instead of per entrypoint (972k → 17k PHP round-trips on that project) and resolve parent classes and interfaces through a case-insensitive index instead of a linear scan.
 - Native engine: never ask the host for the object type of literals, arrays, `true`/`false`/`null`, scalar casts, concatenations, `isset`/`empty` and negations; these values cannot be objects. On a 5,320-file project this removes three quarters of the host type queries.
