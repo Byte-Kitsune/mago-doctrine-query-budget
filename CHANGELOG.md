@@ -5,6 +5,7 @@
 - Native engine: evaluate each shared service method once per analysis instead of once per entrypoint. Context-free method and function estimates are reused across entrypoints; results that depend on the call stack (recursion, depth or work limits), on callables, generators or composite arguments are evaluated again. Reports are unchanged; on a synthetic project with 1,000 controller actions over six service layers the analysis drops from 375 s to 12 s.
 - Native engine: cache Mago expression types per analysis session instead of per entrypoint (972k → 17k PHP round-trips on that project) and resolve parent classes and interfaces through a case-insensitive index instead of a linear scan.
 - Native engine: never ask the host for the object type of literals, arrays, `true`/`false`/`null`, scalar casts, concatenations, `isset`/`empty` and negations; these values cannot be objects. On a 5,320-file project this removes three quarters of the host type queries.
+- Native engine: answer the remaining host type queries of a file in one batch (`getMultipleExpressionTypes`) for function calls and closures, and index sources in batches whose syntax trees are parsed in parallel on up to eight cores. Parse failures keep their file order and exception class.
 - Native engine: build syntax trees by moving subtrees instead of re-serializing every nested node, and copy only the parameter list of a callee when binding arguments. Engine indexing is about a third faster; emitted syntax trees are byte-identical.
 
 ## 1.2.1 — 2026-12-08

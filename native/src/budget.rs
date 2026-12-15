@@ -142,6 +142,54 @@ pub struct Program {
     parent_index: std::cell::OnceCell<std::collections::HashMap<String, String>>,
     #[serde(skip)]
     interface_index: std::cell::OnceCell<std::collections::HashMap<String, Vec<String>>>,
+    /// Per source file, the spans (start, inclusive end) of expressions whose host type the
+    /// evaluator may request, so the host can answer them in one batch.
+    #[serde(skip)]
+    pub type_candidates: BTreeMap<String, Vec<(i64, i64)>>,
+}
+
+/// Expression kinds whose object type the evaluator may ask the host for.
+const TYPE_CANDIDATE_KINDS: [&str; 3] = ["Expr_FuncCall", "Expr_ArrowFunction", "Expr_Closure"];
+const MAX_TYPE_CANDIDATES_PER_FILE: usize = 4096;
+
+/// Spans of one file's expressions whose host type the evaluator may request.
+pub fn type_candidates(nodes: &[Value]) -> Vec<(i64, i64)> {
+    let mut candidates = Vec::new();
+    for node in nodes {
+        collect_type_candidates(node, &mut candidates);
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    candidates.truncate(MAX_TYPE_CANDIDATES_PER_FILE);
+    candidates
+}
+
+fn collect_type_candidates(node: &Value, result: &mut Vec<(i64, i64)>) {
+    match node {
+        Value::Array(items) => {
+            for item in items {
+                collect_type_candidates(item, result);
+            }
+        }
+        Value::Object(fields) => {
+            if TYPE_CANDIDATE_KINDS.contains(&kind(node))
+                && let (Some(start), Some(end)) = (
+                    node["attributes"]["startFilePos"].as_i64(),
+                    node["attributes"]["endFilePos"].as_i64(),
+                )
+                && start >= 0
+                && end >= start
+            {
+                result.push((start, end));
+            }
+            for (key, value) in fields {
+                if key != "attributes" {
+                    collect_type_candidates(value, result);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn kind(node: &Value) -> &str {
@@ -3086,6 +3134,19 @@ impl Program {
         bindings: &Env,
         constructor_bindings: &BTreeMap<String, BTreeMap<String, Option<String>>>,
     ) -> Vec<Value> {
+        let candidates = type_candidates(&nodes);
+        self.index_nodes(&nodes, file, bindings, constructor_bindings, candidates)
+    }
+    /// Index one parsed file; `candidates` comes from [`type_candidates`], which callers
+    /// may compute in parallel with parsing.
+    pub fn index_nodes(
+        &mut self,
+        nodes: &[Value],
+        file: &str,
+        bindings: &Env,
+        constructor_bindings: &BTreeMap<String, BTreeMap<String, Option<String>>>,
+        candidates: Vec<(i64, i64)>,
+    ) -> Vec<Value> {
         self.parent_index.take();
         self.interface_index.take();
         fn functions(program: &mut Program, nodes: &[Value], file: &str) {
@@ -3136,9 +3197,10 @@ impl Program {
                 _ => {}
             }
         }
-        functions(self, &nodes, file);
+        functions(self, nodes, file);
+        self.type_candidates.insert(file.to_owned(), candidates);
         let mut declarations = Vec::new();
-        for node in &nodes {
+        for node in nodes {
             classes(node, &mut declarations);
         }
         let mut metadata = Vec::new();

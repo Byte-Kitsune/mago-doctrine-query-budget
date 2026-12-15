@@ -20,6 +20,8 @@ final class Program
 {
     private const MAX_PHP_FILES = 25_000;
     private const MAX_PHP_BYTES = 536_870_912;
+    private const INDEX_BATCH_FILES = 256;
+    private const INDEX_BATCH_BYTES = 8_388_608;
 
     /** @var array<string, array{node: Node\Stmt\ClassMethod, class: string, file: string}> */
     public array $methods = [];
@@ -79,20 +81,27 @@ final class Program
                 return;
             }
             $this->nativeSession = \ByteKitsune\MagoNative\Engine::beginNativeBudget($this->bindings, $this->constructorBindings);
+            // Sources are sent in batches the engine parses in parallel. Entries keep file
+            // order, so failures and methods are recorded exactly as with one request per file.
+            $batch = [];
+            $batchBytes = 0;
             foreach ($analysis->files as $file) {
                 if (!str_ends_with($file->file, '.php')) continue;
-                if ($file->size > 1_048_576) { $this->parseFailures[$file->file] = 'source file exceeds one MiB'; continue; }
+                if ($file->size > 1_048_576) { $batch[] = [$file->file, null, 'source file exceeds one MiB']; continue; }
                 try {
-                    $source = $file->getSourceFile();
-                    $metadata = \ByteKitsune\MagoNative\Engine::indexBudgetSource($this->nativeSession, $file->file, $source->contents);
-                } catch (\Throwable $error) { $this->parseFailures[$file->file] = $error::class; continue; }
-                foreach ($metadata as $method) {
-                    $identifier = new Node\Identifier($method['name'], $method['name_attributes']);
-                    $attributes = array_intersect_key($method['method_attributes'], array_flip(['startFilePos', 'endFilePos', 'startLine', 'endLine']));
-                    $node = new Node\Stmt\ClassMethod($identifier, ['flags' => $method['flags'], 'stmts' => $method['abstract'] ? null : []], $attributes);
-                    $this->methods[$method['key']] = ['node' => $node, 'class' => $method['class'], 'file' => $method['file']];
+                    $contents = $file->getSourceFile()->contents;
+                } catch (\Throwable $error) { $batch[] = [$file->file, null, $error::class]; continue; }
+                // A source that cannot be JSON-encoded failed the per-file request the same way.
+                if (preg_match('//u', $contents) !== 1) { $batch[] = [$file->file, null, \PhpParser\Error::class]; continue; }
+                $batch[] = [$file->file, $contents, null];
+                $batchBytes += strlen($contents);
+                if ($batchBytes >= self::INDEX_BATCH_BYTES || count($batch) >= self::INDEX_BATCH_FILES) {
+                    $this->indexNativeBatch($batch);
+                    $batch = [];
+                    $batchBytes = 0;
                 }
             }
+            $this->indexNativeBatch($batch);
             if ($this->parseFailures === []) {
                 $variants = self::$nativeCache[$analysis] ?? [];
                 $variants[$signature] = ['session' => $this->nativeSession, 'methods' => $this->methods];
@@ -201,6 +210,42 @@ final class Program
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /** @param list<array{string, ?string, ?string}> $batch [file, source, failure] in file order */
+    private function indexNativeBatch(array $batch): void
+    {
+        $sources = [];
+        foreach ($batch as [$file, $contents]) if ($contents !== null) $sources[] = ['file' => $file, 'source' => $contents];
+        $results = null;
+        if ($sources !== []) {
+            try { $results = \ByteKitsune\MagoNative\Engine::indexBudgetSources($this->nativeSession, $sources); }
+            catch (\Throwable) { $results = null; }
+            if ($results !== null && count($results) !== count($sources)) $results = null;
+        }
+        $next = 0;
+        foreach ($batch as [$file, $contents, $failure]) {
+            if ($contents === null) { $this->parseFailures[$file] = $failure; continue; }
+            if ($results === null) {
+                // Without a usable batch answer, index this file on its own as before.
+                try { $metadata = \ByteKitsune\MagoNative\Engine::indexBudgetSource($this->nativeSession, $file, $contents); }
+                catch (\Throwable $error) { $this->parseFailures[$file] = $error::class; continue; }
+            } else {
+                $result = $results[$next++];
+                if (is_string($result['error'] ?? null)) {
+                    $this->parseFailures[$file] = str_contains($result['error'], 'exceeds') ? \LengthException::class : \PhpParser\Error::class;
+                    continue;
+                }
+                $metadata = $result['result'] ?? null;
+                if (!is_array($metadata)) { $this->parseFailures[$file] = \RuntimeException::class; continue; }
+            }
+            foreach ($metadata as $method) {
+                $identifier = new Node\Identifier($method['name'], $method['name_attributes']);
+                $attributes = array_intersect_key($method['method_attributes'], array_flip(['startFilePos', 'endFilePos', 'startLine', 'endLine']));
+                $node = new Node\Stmt\ClassMethod($identifier, ['flags' => $method['flags'], 'stmts' => $method['abstract'] ? null : []], $attributes);
+                $this->methods[$method['key']] = ['node' => $node, 'class' => $method['class'], 'file' => $method['file']];
             }
         }
     }
