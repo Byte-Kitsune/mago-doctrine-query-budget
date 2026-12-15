@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 type Env = BTreeMap<String, String>;
@@ -165,6 +165,27 @@ fn name(node: &Value) -> String {
 }
 fn is_name(node: &Value) -> bool {
     kind(node).starts_with("Name")
+}
+/// Expressions whose value is never an object, so asking the host for an object type is pointless.
+fn never_object(node: &Value) -> bool {
+    let node_kind = kind(node);
+    node_kind.starts_with("Scalar_")
+        || matches!(
+            node_kind,
+            "Expr_Array"
+                | "Expr_BinaryOp_Concat"
+                | "Expr_Cast_Int"
+                | "Expr_Cast_Double"
+                | "Expr_Cast_String"
+                | "Expr_Cast_Bool"
+                | "Expr_Cast_Array"
+                | "Expr_Isset"
+                | "Expr_Empty"
+                | "Expr_BooleanNot"
+        )
+        || node_kind == "Expr_ConstFetch"
+            && ["null", "true", "false"]
+                .contains(&name(&node["name"]).to_ascii_lowercase().as_str())
 }
 fn first_class_callable(node: &Value) -> bool {
     let arguments = array(&node["args"]);
@@ -818,7 +839,7 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
             };
             values.push(value);
             if let Some(model) = &model {
-                let parameters = array(&model["params"]);
+                let parameters = array(model);
                 let parameter = arg["name"]["name"]
                     .as_str()
                     .and_then(|name| {
@@ -840,6 +861,7 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
         }
         (sum, values)
     }
+    /// The parameter list of the called function, method or closure.
     fn argument_model(
         &mut self,
         node: &Value,
@@ -884,13 +906,13 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
             Some(Callable::Method(owner, method)) => self
                 .program
                 .method(&owner, &method)
-                .map(|model| model.node.clone()),
+                .map(|model| model.node["params"].clone()),
             Some(Callable::Function(name)) => self
                 .program
                 .functions
                 .get(&name.to_ascii_lowercase())
-                .map(|model| model["node"].clone()),
-            Some(Callable::Closure { node, .. }) => Some(node),
+                .map(|model| model["node"]["params"].clone()),
+            Some(Callable::Closure { node, .. }) => Some(node["params"].clone()),
             None => None,
         }
     }
@@ -2455,6 +2477,9 @@ impl<'a, F: FnMut(&str, &Value) -> Value> Evaluator<'a, F> {
                 }
             }
         }
+        if never_object(expr) {
+            return None;
+        }
         let metadata = self.metadata(file, expr);
         if let Some(object) = metadata["object"].as_str() {
             return Some(object.into());
@@ -2846,13 +2871,13 @@ fn normalize_callback_arguments(node: &Value, builtin: &str) -> Value {
             .and_then(|name| names.iter().position(|expected| *expected == name))
             .unwrap_or(index);
         while ordered.len() <= position {
-            ordered.push(json!({"nodeType":"Arg","value":null}));
+            ordered.push(json_move!({"nodeType":"Arg","value":null}));
         }
         ordered[position] = arg.clone();
         ordered[position]["name"] = Value::Null;
     }
     let mut result = node.clone();
-    result["args"] = json!(ordered);
+    result["args"] = json_move!(ordered);
     result
 }
 
@@ -3071,7 +3096,7 @@ impl Program {
                     for constant in array(&node["consts"]) {
                         program.constants.insert(
                             name(&constant["namespacedName"]),
-                            json!({"node":constant["value"],"class":"","file":file}),
+                            json_move!({"node":constant["value"].clone(),"class":"","file":file}),
                         );
                     }
                 } else if kind(node) == "Stmt_Function" {
@@ -3083,9 +3108,10 @@ impl Program {
                         program.functions.remove(&key);
                         program.ambiguous_functions.insert(key, true);
                     } else {
-                        program
-                            .functions
-                            .insert(key, json!({"node":node,"name":fqn,"file":file}));
+                        program.functions.insert(
+                            key,
+                            json_move!({"node":node.clone(),"name":fqn,"file":file}),
+                        );
                     }
                 }
             }
@@ -3147,21 +3173,22 @@ impl Program {
                         if !string(&member["name"]["name"])
                             .eq_ignore_ascii_case("getSubscribedEvents")
                         {
-                            method["stmts"] = json!([]);
+                            method["stmts"] = json_move!([]);
                         } else {
                             method["stmts"] = member["stmts"].clone();
                         }
                         method
                     })
                     .collect::<Vec<_>>();
-                compact["stmts"] = json!(methods);
+                compact["stmts"] = json_move!(methods);
                 let key = class.to_ascii_lowercase();
                 match self.framework_classes.entry(key) {
                     std::collections::btree_map::Entry::Occupied(mut entry) => {
-                        entry.get_mut()["duplicate"] = json!(true);
+                        entry.get_mut()["duplicate"] = json_move!(true);
                     }
                     std::collections::btree_map::Entry::Vacant(entry) => {
-                        entry.insert(json!({"name":class,"file":file,"node":compact}));
+                        entry
+                            .insert(json_move!({"name":class.as_str(),"file":file,"node":compact}));
                     }
                 }
             }
@@ -3197,7 +3224,7 @@ impl Program {
                                 class.to_ascii_lowercase(),
                                 string(&constant["name"]["name"])
                             ),
-                            json!({"node":constant["value"],"class":class,"file":file}),
+                            json_move!({"node":constant["value"].clone(),"class":class.as_str(),"file":file}),
                         );
                     }
                 }
@@ -3233,13 +3260,13 @@ impl Program {
                 }
                 let method_name = string(&method["name"]["name"]);
                 let key = method_key(&class, method_name);
-                let model = json!({"node":method,"class":class,"file":file});
+                let model = json_move!({"node":method.clone(),"class":class.as_str(),"file":file});
                 if is_trait {
                     self.trait_methods.insert(key, model);
                     continue;
                 }
                 self.methods.insert(key.clone(), model);
-                metadata.push(json!({"key":key,"class":class,"file":file,"name":method_name,"flags":method["flags"],"name_attributes":method["name"]["attributes"],"method_attributes":method["attributes"],"abstract":method["stmts"].is_null()}));
+                metadata.push(json_move!({"key":key.as_str(),"class":class.as_str(),"file":file,"name":method_name,"flags":method["flags"].clone(),"name_attributes":method["name"]["attributes"].clone(),"method_attributes":method["attributes"].clone(),"abstract":method["stmts"].is_null()}));
                 if !method_name.eq_ignore_ascii_case("__construct") {
                     continue;
                 }
@@ -3356,6 +3383,47 @@ mod tests {
                 assert!(array(&method["stmts"]).is_empty());
             }
         }
+    }
+
+    #[test]
+    fn literal_values_never_query_host_types() {
+        let source = r#"<?php
+        namespace Sample;
+        final class Target { public function take(mixed ...$values): void {} }
+        final class Entry {
+            public function __construct(private readonly Target $target) {}
+            public function run(): void {
+                $this->target->take(1, 2.5, 'a', "b", [1, 2], true, null, (int) '3', 'a' . 'b', !false, __LINE__);
+            }
+            private function x(): string { return 'x'; }
+        }
+        "#;
+        let mut program = Program::default();
+        program.index_source(
+            crate::syntax::parse(source).unwrap(),
+            "Sample.php",
+            &Env::new(),
+            &BTreeMap::new(),
+        );
+        let mut queried = Vec::new();
+        let result = Evaluator::new(&program, false, |_, node: &Value| {
+            queried.push(kind(node).to_owned());
+            Value::Null
+        })
+        .method("Sample\\Entry", "run", &[]);
+        assert_eq!((result.lower, result.upper), (0, Some(0)), "{result:?}");
+        assert!(
+            queried
+                .iter()
+                .all(|k| !never_object(&serde_json::json!({"nodeType": k, "name": {"name": "x"}}))),
+            "{queried:?}"
+        );
+        assert!(
+            !queried
+                .iter()
+                .any(|k| k.starts_with("Scalar_") || k == "Expr_Array"),
+            "{queried:?}"
+        );
     }
 
     #[test]
