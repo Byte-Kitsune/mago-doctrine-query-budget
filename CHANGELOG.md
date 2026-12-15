@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.2.2 — 2026-12-15
 
+- Shared engine 0.4.2 (assets from Architecture Graph v1.4.5). It installs into its own cache directory, so cached 0.4.1 binaries are replaced; update all companion packages together (Architecture Graph 1.4.5, Doctrine Query Budget 1.2.2, Symfony Wiring 1.3.2).
 - Native engine: buffer responses instead of writing them through the 1 KiB line buffer, and stop deep-copying results into the response envelope (syntax trees reach PHP about three times faster). Building PHP syntax nodes from the engine is about three times faster (per-class prototypes are cloned instead of reflected per node).
 - Native engine: evaluate each shared service method once per analysis instead of once per entrypoint. Context-free method and function estimates are reused across entrypoints; results that depend on the call stack (recursion, depth or work limits), on callables, generators or composite arguments are evaluated again. Reports are unchanged; on a synthetic project with 1,000 controller actions over six service layers the analysis drops from 375 s to 12 s.
 - Native engine: cache Mago expression types per analysis session instead of per entrypoint (972k → 17k PHP round-trips on that project) and resolve parent classes and interfaces through a case-insensitive index instead of a linear scan.
