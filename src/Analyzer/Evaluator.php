@@ -214,8 +214,9 @@ final class Evaluator
         }
         if ($expr instanceof Node\Expr\MethodCall || $expr instanceof Node\Expr\NullsafeMethodCall) {
             $sum = $this->expression($expr->var, $class, $file, $env, $stack);
-            if ($expr->isFirstClassCallable()) {
-                return $expr->name instanceof Node\Expr ? $sum->plus($this->expression($expr->name, $class, $file, $env, $stack)) : $sum;
+            if (self::isPartial($expr)) {
+                if ($expr->name instanceof Node\Expr) $sum = $sum->plus($this->expression($expr->name, $class, $file, $env, $stack));
+                return $sum->plus($this->evaluateArguments($expr, $class, $file, $env, $stack)[0]);
             }
             $selected = $this->bound($expr->var, $class, $file, $env);
             [$argumentEffects, $arguments] = $this->evaluateArguments($expr, $class, $file, $env, $stack);
@@ -234,9 +235,9 @@ final class Evaluator
         }
         if ($expr instanceof Node\Expr\StaticCall) {
             $sum = new Estimate();
-            if ($expr->isFirstClassCallable()) {
+            if (self::isPartial($expr)) {
                 foreach ([$expr->class, $expr->name] as $selector) if ($selector instanceof Node\Expr) $sum = $sum->plus($this->expression($selector, $class, $file, $env, $stack));
-                return $sum;
+                return $sum->plus($this->evaluateArguments($expr, $class, $file, $env, $stack)[0]);
             }
             [$argumentEffects, $arguments] = $this->evaluateArguments($expr, $class, $file, $env, $stack);
             $sum = $sum->plus($argumentEffects);
@@ -288,7 +289,10 @@ final class Evaluator
             return $sum;
         }
         if ($expr instanceof Node\Expr\FuncCall) {
-            if ($expr->isFirstClassCallable()) return $expr->name instanceof Node\Expr ? $this->expression($expr->name, $class, $file, $env, $stack) : new Estimate();
+            if (self::isPartial($expr)) {
+                $sum = $expr->name instanceof Node\Expr ? $this->expression($expr->name, $class, $file, $env, $stack) : new Estimate();
+                return $sum->plus($this->evaluateArguments($expr, $class, $file, $env, $stack)[0]);
+            }
             $sum = $expr->name instanceof Node\Expr ? $this->expression($expr->name, $class, $file, $env, $stack) : new Estimate();
             $selected = $expr->name instanceof Node\Expr ? $this->bound($expr->name, $class, $file, $env) : [];
             [$argumentEffects, $arguments] = $this->evaluateArguments($expr, $class, $file, $env, $stack);
@@ -398,7 +402,7 @@ final class Evaluator
         }
         if ($node instanceof Node\Expr\Assign) return $node->var instanceof Node\Expr\Variable && is_string($node->var->name) && isset($env["\0values"][$node->var->name]) ? $env["\0values"][$node->var->name] : $this->bound($node->expr, $class, $file, $env);
         if ($node instanceof Node\Expr\Array_ && $this->containsAssignment($node)) return ['count' => $this->literalCount($node)];
-        if ((!method_exists($node, 'isFirstClassCallable') || !$node->isFirstClassCallable()) && !$this->containsAssignment($node->args ?? []) && ($special = $this->specialBound($node, $class, $file, $env)) !== null) return $special;
+        if (!self::isPartial($node) && !$this->containsAssignment($node->args ?? []) && ($special = $this->specialBound($node, $class, $file, $env)) !== null) return $special;
         $constant = null;
         if ($node instanceof Node\Expr\ClassConstFetch && $node->name instanceof Node\Identifier) {
             $owner = $this->className($node->class, $class);
@@ -412,8 +416,8 @@ final class Evaluator
             return $this->bound($model['node'], $model['class'], $model['file'], []);
         }
         if ($node instanceof Node\Expr\Variable && is_string($node->name) && isset($env["\0values"][$node->name])) return [...$env["\0values"][$node->name], 'argument_name' => null];
-        if ($node instanceof Node\Expr\StaticCall && !$node->isFirstClassCallable() && strcasecmp($this->className($node->class, $class) ?? '', 'Closure') === 0 && $node->name instanceof Node\Identifier && strcasecmp($node->name->toString(), 'fromCallable') === 0 && count($node->args) === 1 && $node->args[0] instanceof Node\Arg && !$node->args[0]->unpack) return $this->bound($node->args[0]->value, $class, $file, $env);
-        if (($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\StaticCall) && !$node->isFirstClassCallable() && !$this->containsAssignment($node->args) && $node->name instanceof Node\Identifier) {
+        if ($node instanceof Node\Expr\StaticCall && !self::isPartial($node) && strcasecmp($this->className($node->class, $class) ?? '', 'Closure') === 0 && $node->name instanceof Node\Identifier && strcasecmp($node->name->toString(), 'fromCallable') === 0 && count($node->args) === 1 && $node->args[0] instanceof Node\Arg && !$node->args[0]->unpack) return $this->bound($node->args[0]->value, $class, $file, $env);
+        if (($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\StaticCall) && !self::isPartial($node) && !$this->containsAssignment($node->args) && $node->name instanceof Node\Identifier) {
             $owner = $node instanceof Node\Expr\MethodCall ? $this->receiver($node->var, $class, $file, $env) : $this->className($node->class, $class);
             $model = $owner === null ? null : $this->program->method($owner, $node->name->toString());
             if ($model !== null && count($model['node']->stmts ?? []) === 1 && $model['node']->stmts[0] instanceof Node\Stmt\Return_ && $model['node']->stmts[0]->expr !== null) {
@@ -454,6 +458,8 @@ final class Evaluator
                 $name = $ns instanceof Node\Name ? Program::name($ns) : Program::name($node->name);
                 $callback = (object) ['kind' => 'function', 'name' => $name];
             } else $callback = $this->bound($node->name, $class, $file, $env)['callable'] ?? null;
+        } elseif (self::isPartial($node)) {
+            $callback = $this->partialCallable($node, $class, $file, $env);
         } elseif ($node instanceof Node\Scalar\String_) {
             $name = ltrim($node->value, '\\');
             if (str_contains($name, '::')) {
@@ -495,6 +501,46 @@ final class Evaluator
             }
         }
         return ['object' => $object, 'callable' => $callback, 'count' => $count, 'scalar' => $scalar, 'element' => $element, 'members' => $members];
+    }
+
+    /** Any placeholder makes a call expression create a closure instead of calling the target. */
+    private static function isPartial(Node $node): bool
+    {
+        return $node instanceof Node\Expr\CallLike && $node->isPartialFunctionApplication();
+    }
+
+    /**
+     * Models `f(?, $a)` as an arrow function over values captured when it is created.
+     * The receiver and the given arguments were evaluated at creation, so the body only reads them.
+     */
+    private function partialCallable(Node\Expr $node, string $class, string $file, array $env): ?object
+    {
+        $named = $node instanceof Node\Expr\FuncCall ? $node->name instanceof Node\Name
+            : ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\StaticCall) && $node->name instanceof Node\Identifier;
+        if (!$named) return null;
+        foreach ($node->args as $arg) if ($arg instanceof Node\VariadicPlaceholder || $arg instanceof Node\Arg && $arg->unpack) return null;
+        $scope = [];
+        $capture = static function (string $name, array $value) use (&$scope): void {
+            $value['argument_name'] = null;
+            if (isset($value['object'])) $scope[$name] = $value['object'];
+            $scope["\0values"][$name] = $value;
+        };
+        // The span belongs to the closure; its host type must not be read as the call result.
+        $call = clone $node;
+        $call->setAttributes(['startLine' => $node->getStartLine()]);
+        if ($call instanceof Node\Expr\MethodCall) {
+            $capture("\0receiver", $this->bound($node->var, $class, $file, $env));
+            $call->var = new Node\Expr\Variable("\0receiver");
+        }
+        $parameters = $arguments = [];
+        foreach ($node->args as $index => $arg) {
+            $variable = new Node\Expr\Variable("\0argument" . $index);
+            if ($arg instanceof Node\ArgPlaceholder) $parameters[] = new Node\Param($variable);
+            else $capture($variable->name, $this->bound($arg->value, $class, $file, $env));
+            $arguments[] = new Node\Arg($variable, name: $arg->name);
+        }
+        $call->args = $arguments;
+        return (object) ['kind' => 'closure', 'node' => new Node\Expr\ArrowFunction(['static' => true, 'params' => $parameters, 'expr' => $call], $node->getAttributes()), 'scope' => $scope, 'class' => $class, 'file' => $file];
     }
 
     private function className(Node $node, string $class): ?string
@@ -858,7 +904,7 @@ final class Evaluator
             return null;
         }
         if ($expr instanceof Node\Expr\New_ && $expr->class instanceof Node\Name) return Program::name($expr->class);
-        if (($expr instanceof Node\Expr\MethodCall || $expr instanceof Node\Expr\StaticCall) && !$expr->isFirstClassCallable() && $expr->name instanceof Node\Identifier) {
+        if (($expr instanceof Node\Expr\MethodCall || $expr instanceof Node\Expr\StaticCall) && !self::isPartial($expr) && $expr->name instanceof Node\Identifier) {
             $base = $expr instanceof Node\Expr\StaticCall ? $this->className($expr->class, $class) : $this->receiver($expr->var, $class, $file, $env);
             if ($base !== null) {
                 $method = strtolower($expr->name->toString());
@@ -940,7 +986,7 @@ final class Evaluator
         $calls = [];
         $visit = function (mixed $value) use (&$visit, &$calls, $type): void {
             if ($value instanceof Node\Expr\Closure || $value instanceof Node\Expr\ArrowFunction || $value instanceof Node\Stmt\Class_ || $value instanceof Node\Stmt\Function_) return;
-            if ($value instanceof $type && !$value->isFirstClassCallable()) $calls[] = $value;
+            if ($value instanceof $type && !self::isPartial($value)) $calls[] = $value;
             if ($value instanceof Node) foreach ($value->getSubNodeNames() as $name) $visit($value->$name);
             elseif (is_array($value)) foreach ($value as $node) $visit($node);
         };
@@ -958,7 +1004,6 @@ final class Evaluator
         if (!$condition instanceof Node\Expr\BinaryOp\SmallerOrEqual || !$condition->left instanceof Node\Expr\Variable || $condition->left->name !== $variable || !$condition->right instanceof Node\Scalar\Int_ || $condition->right->value !== 0 || !($guard->stmts[0] ?? null) instanceof Node\Stmt\Return_) return false;
         $found = false;
         foreach ($this->executedCalls($method->stmts ?? [], Node\Expr\MethodCall::class) as $call) {
-            if ($call->isFirstClassCallable()) continue;
             if (!$call->name instanceof Node\Identifier || strcasecmp($call->name->toString(), $name) !== 0) continue;
             if (!$call->var instanceof Node\Expr\Variable || $call->var->name !== 'this') return false;
             $arg = ($call->args[0] ?? null) instanceof Node\Arg ? $call->args[0]->value : null;
@@ -978,7 +1023,6 @@ final class Evaluator
         if (!$condition instanceof Node\Expr\BinaryOp\SmallerOrEqual || !$condition->left instanceof Node\Expr\Variable || $condition->left->name !== $variable || !$condition->right instanceof Node\Scalar\Int_ || $condition->right->value !== 0 || !($guard->stmts[0] ?? null) instanceof Node\Stmt\Return_) return false;
         $found = false;
         foreach ($this->executedCalls($function->stmts, Node\Expr\FuncCall::class) as $call) {
-            if ($call->isFirstClassCallable()) continue;
             if (!$call->name instanceof Node\Name) continue;
             $namespaced = $call->name->getAttribute('namespacedName');
             $calledName = Program::name($namespaced instanceof Node\Name ? $namespaced : $call->name);

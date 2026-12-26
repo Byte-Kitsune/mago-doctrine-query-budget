@@ -3,20 +3,20 @@
 [![Tests](https://github.com/Byte-Kitsune/mago-doctrine-query-budget/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/Byte-Kitsune/mago-doctrine-query-budget/actions/workflows/check.yml)
 [![Security Check](https://github.com/Byte-Kitsune/mago-doctrine-query-budget/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/Byte-Kitsune/mago-doctrine-query-budget/actions/workflows/security.yml)
 
-Conservative database-statement estimates for PHP entrypoints in [Mago](https://mago.carthage.software/1.50.0/en/). This package is an **Analyzer** plugin. It follows modeled calls from controllers and commands, reports lower and upper bounds, and marks unknown paths explicitly. It never executes PHP or connects to a database.
+Conservative database-statement estimates for PHP entrypoints in [Mago](https://mago.carthage.software/1.71.0/en/). This package is an **Analyzer** plugin. It follows modeled calls from controllers and commands, reports lower and upper bounds, and marks unknown paths explicitly. It never executes PHP or connects to a database.
 
 The [runnable report example](examples/README.md) shows why two harmless-looking service calls can cross a query budget, and why an ORM result cannot always get a finite static upper bound.
 
 ## Install and run
 
-The Composer requirement `^1.50` permits later Mago 1.x releases and excludes 2.x.
-Mago 1.50 remains the tested API floor; older releases are not covered.
+The Composer requirement `^1.70` permits later Mago 1.x releases and excludes 2.x.
+Mago 1.70 is the tested API floor; older releases are not covered.
 CI checks this floor and the latest compatible 1.x release.
 
-Requires PHP 8.2+ and Mago >=1.50.0,<2.0.0. Pin the stable release in your project:
+Requires PHP 8.2+ and Mago >=1.70.0,<2.0.0. Pin the release in your project:
 
 ```sh
-composer require --dev "carthage-software/mago:^1.50" byte-kitsune/mago-doctrine-query-budget:1.1.2
+composer require --dev "carthage-software/mago:^1.70" byte-kitsune/mago-doctrine-query-budget:1.3.0-RC1
 ```
 
 Add an extension host to `mago.toml`:
@@ -114,6 +114,15 @@ The source model accepts at most 25,000 PHP files and 512 MiB of PHP source byte
 
 After a PHP source run, the Analyzer emits one `analysis-attestation` note with a bounded `extension-attestation` payload. It identifies the version, `query_budget` capability, source-file count, inspected entrypoints and incomplete/omitted counts. `complete` confirms that the source model finished; it does not claim every query bound is finite. A gate that requires query-budget coverage should check the attestation even when no threshold is exceeded.
 
+## Use it in the editor
+
+`mago language-server` (experimental since Mago 1.70) runs this extension on every edit. The worker reads its configuration once, so list those files in `mago.toml`; Mago then reloads the project when they change:
+
+```toml
+[language-server]
+restart-on = [".mago"]
+```
+
 ## Develop
 
 ```sh
@@ -152,7 +161,7 @@ recursion investigation.
 
 ## Callback and query effects (1.2)
 
-The model resolves source-visible closures, arrows, string/array/first-class callables, invokable objects, `Closure::fromCallable`, simple callback-returning factories, named/default arguments and PHP 8.5 pipes and constant-expression callables. Creating a callable does not execute it. Callees and arguments follow PHP evaluation order; mutable bindings, reference captures and unknown callback properties retain uncertainty.
+The model resolves source-visible closures, arrows, string/array/first-class callables, invokable objects, `Closure::fromCallable`, simple callback-returning factories, named/default arguments, PHP 8.6 partial applications (`f(?, $a)`), PHP 8.5 pipes and constant-expression callables. Creating a callable does not execute it. Callees and arguments follow PHP evaluation order; mutable bindings, reference captures and unknown callback properties retain uncertainty.
 
 `call_user_func`, `call_user_func_array`, `array_map`, `array_filter`, `array_walk`, `array_reduce`, `array_any`, `array_all`, `array_find` and `array_find_key` propagate callback effects. Literal arrays provide cardinalities; short-circuit consumers retain ranges. Unknown multiplicities remain incomplete when the callback has effects. Scalar builtin proofs do not establish that arbitrary object arguments or user overrides are harmless. The existing `assumeGlobalScalarBuiltins` opt-in remains restricted to `mb_trim`, `max` and `min`.
 
@@ -162,7 +171,7 @@ DBAL Connection/Statement and query-builder execution contracts count logical AP
 
 Arbitrary callback properties, complex returned callbacks, reflective invocation, unsupported consumers, unresolved dynamic types and unknown namespace fallback remain incomplete. These static bounds do not measure physical SQL: caches, middleware, transaction statements and deferred ORM behavior require runtime instrumentation for actual database counts.
 
-The [neutral callback corpus](tests/callback-effects-corpus) exercises 60 entrypoints, including query-free search classes, external-call continuation, real cycles, evaluation order and mutable captures. PHP/Rust fixture parity does not establish parity on your project. Engine 0.4.2 is installed from the Architecture Graph v1.4.5 release assets; see [NATIVE_BACKEND.md](NATIVE_BACKEND.md) for offline installation and source builds.
+The [neutral callback corpus](tests/callback-effects-corpus) exercises 60 entrypoints, including query-free search classes, external-call continuation, real cycles, evaluation order and mutable captures. PHP/Rust fixture parity does not establish parity on your project. Engine 0.5.0-rc.1 is installed from the Architecture Graph v1.5.0-RC1 release assets; see [NATIVE_BACKEND.md](NATIVE_BACKEND.md) for offline installation and source builds.
 
 ## Framework hooks and additional PHP consumers
 

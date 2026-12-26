@@ -7,6 +7,7 @@ This contract models source-visible invocation effects. A declaration, attribute
 | Family | Modeled behavior | Conservative limits |
 | --- | --- | --- |
 | Closures, arrows, first-class/string/array callables, invokable objects | Bind targets and captured values; execute only at invocation; preserve left-to-right argument order | Mutable/reference captures, unresolved dynamic targets and arbitrary returned callables |
+| PHP 8.6 partial applications `f(?, $a)`, `f(name: ?)` | Evaluate receiver and bound arguments once at creation; execute the target at invocation or in a pipe | `...` combined with other arguments when invoked |
 | `call_user_func`, `call_user_func_array` | Forward proven evaluated argument arrays and named arguments | Unpacking or unknown argument maps |
 | `array_map/filter/walk/reduce`, `array_any/all/find/find_key` | Propagate callback effects and proven literal cardinalities; retain short-circuit ranges | Dynamic counts and unsupported array/value shapes |
 | `array_walk_recursive` | Proven literal leaves, nested arrays and forwarded extra argument | Unknown nested values, duplicate/numeric key ambiguities and mutations |

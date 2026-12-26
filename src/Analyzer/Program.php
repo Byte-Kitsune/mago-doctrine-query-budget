@@ -49,6 +49,8 @@ final class Program
     public bool $native = false;
     public string $nativeSession = 'legacy';
     private static ?\WeakMap $nativeCache = null;
+    /** Frees the engine session once no program and no cached analysis refers to it. */
+    private ?NativeSession $sessionLease = null;
 
     /** @param array<string, string> $bindings
      *  @param array<string, array<int, ?string>> $constructorBindings
@@ -76,11 +78,13 @@ final class Program
             $cached = self::$nativeCache[$analysis][$signature] ?? null;
             $this->native = true;
             if ($cached !== null) {
-                $this->nativeSession = $cached['session'];
+                $this->sessionLease = $cached['session'];
+                $this->nativeSession = $cached['session']->id;
                 $this->methods = $cached['methods'];
                 return;
             }
-            $this->nativeSession = \ByteKitsune\MagoNative\Engine::beginNativeBudget($this->bindings, $this->constructorBindings);
+            $this->sessionLease = new NativeSession(\ByteKitsune\MagoNative\Engine::beginNativeBudget($this->bindings, $this->constructorBindings));
+            $this->nativeSession = $this->sessionLease->id;
             // Sources are sent in batches the engine parses in parallel. Entries keep file
             // order, so failures and methods are recorded exactly as with one request per file.
             $batch = [];
@@ -104,7 +108,7 @@ final class Program
             $this->indexNativeBatch($batch);
             if ($this->parseFailures === []) {
                 $variants = self::$nativeCache[$analysis] ?? [];
-                $variants[$signature] = ['session' => $this->nativeSession, 'methods' => $this->methods];
+                $variants[$signature] = ['session' => $this->sessionLease, 'methods' => $this->methods];
                 self::$nativeCache[$analysis] = $variants;
             }
             return;

@@ -6,7 +6,7 @@ The engine is resolved from MAGO_NATIVE_ENGINE, a local native/bin or native/tar
 
 ## Linux libc selection
 
-The installer reads the running PHP process's loaded libraries from `/proc/self/maps` to distinguish glibc from musl without running shell commands. Alpine/musl selects the static `-musl` asset. If libc cannot be identified (for example, restricted procfs or static PHP), the portable static musl asset is selected. GNU and musl engines use separate cache directories; a previously cached GNU executable is not reused on musl. The engine protocol version remains 0.4.2.
+The installer reads the running PHP process's loaded libraries from `/proc/self/maps` to distinguish glibc from musl without running shell commands. Alpine/musl selects the static `-musl` asset. If libc cannot be identified (for example, restricted procfs or static PHP), the portable static musl asset is selected. GNU and musl engines use separate cache directories; a previously cached GNU executable is not reused on musl. The engine protocol version is 0.5.0-rc.1.
 
 ## Installation and offline use
 
@@ -21,12 +21,12 @@ Equivalent installers are provided by the other packages. Set XDG_CACHE_HOME to 
 For a source build:
 
 ```sh
-cargo +1.99.0 build --release --locked --manifest-path native/Cargo.toml
+cargo +1.100.0 build --release --locked --manifest-path native/Cargo.toml
 export MAGO_NATIVE_ENGINE=/absolute/path/to/native/target/release/mago-extension-engine
 mago analyze
 ```
 
-Source builds use Rust 1.99.0 because the pinned Mago parser dependency declares that requirement. The host SDK continues to support Mago >=1.50,<2.0. Existing RC1/RC2 binaries must be replaced with engine 0.4.2.
+Source builds use Rust 1.100.0 because the pinned Mago parser dependency declares that requirement. The host SDK continues to support Mago >=1.70,<2.0. Older binaries must be replaced with engine 0.5.0-rc.1.
 
 ## Parsing and diagnostics
 
@@ -56,6 +56,6 @@ Higher-order callback execution is modeled for supported consumers and source-vi
 
 ## Engine 0.4.x
 
-Engine 0.4.2 uses an independent cache and is downloaded from the Architecture Graph v1.4.5 release assets after checksum verification; `MAGO_NATIVE_ENGINE` remains an explicit override. When combining extensions in one worker, use the engine-0.4.2 releases of all companion packages (Architecture Graph 1.4.5, Doctrine Query Budget 1.2.2, Symfony Wiring 1.3.2): the PHP adapter namespace is shared, so mixed adapter generations are unsupported.
+Engine 0.5.0-rc.1 uses an independent cache and is downloaded from the Architecture Graph v1.5.0-RC1 release assets after checksum verification; `MAGO_NATIVE_ENGINE` remains an explicit override. When combining extensions in one worker, use the engine-0.5.0-rc.1 releases of all companion packages (Architecture Graph 1.5.0-RC1, Doctrine Query Budget 1.3.0-RC1, Symfony Wiring 1.4.0-RC1): the PHP adapter namespace is shared, so mixed adapter generations are unsupported.
 
 Framework hook discovery uses compact declarations from the existing Rust project session. Ordinary method bodies are omitted from exported hook metadata; subscriber registration expressions are retained. See CALLBACK_COVERAGE.md for the contract matrix, per-invocation hook scope and explicit property-hook/parser limits.
