@@ -1,8 +1,5 @@
 # Mago Doctrine Query Budget
 
-[![Tests](https://github.com/Byte-Kitsune/mago-doctrine-query-budget/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/Byte-Kitsune/mago-doctrine-query-budget/actions/workflows/check.yml)
-[![Security Check](https://github.com/Byte-Kitsune/mago-doctrine-query-budget/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/Byte-Kitsune/mago-doctrine-query-budget/actions/workflows/security.yml)
-
 Conservative database-statement estimates for PHP entrypoints in [Mago](https://mago.carthage.software/1.71.0/en/). This package is an **Analyzer** plugin. It follows modeled calls from controllers and commands, reports lower and upper bounds, and marks unknown paths explicitly. It never executes PHP or connects to a database.
 
 The [runnable report example](examples/README.md) shows why two harmless-looking service calls can cross a query budget, and why an ORM result cannot always get a finite static upper bound.
@@ -11,7 +8,7 @@ The [runnable report example](examples/README.md) shows why two harmless-looking
 
 The Composer requirement `^1.70` permits later Mago 1.x releases and excludes 2.x.
 Mago 1.70 is the tested API floor; older releases are not covered.
-CI checks this floor and the latest compatible 1.x release.
+Every release is checked against this floor and the latest compatible 1.x release.
 
 Requires PHP 8.2+ and Mago >=1.70.0,<2.0.0. Pin the release in your project:
 
@@ -133,6 +130,16 @@ sh tests/inspection-scale-smoke.sh
 sh tests/snapshot-failure-smoke.sh
 ```
 
+Checks, builds and releases run on a Linux machine; there are no GitHub Actions. `tools/check.sh` needs PHP, Composer, Python 3 and rustup, works on a temporary copy, and covers the oldest and newest supported Mago with both backends. The Alpine test runs only when Docker does.
+
+```sh
+tools/check.sh
+tools/release.sh 1.2.3-RC1 --dry-run
+tools/release.sh 1.2.3-RC1
+```
+
+`release.sh` runs the checks, then tags the commit, pushes it and creates the GitHub release with `gh`; a version suffix makes it a prerelease. It uses the engine published with Architecture Graph, so release that package first.
+
 The [fictional fixture](tests/corpus) covers bounded DBAL calls, ORM uncertainty and recursion. The scale check generates more than 20,000 PHP files and confirms an explicit failure above the 25,000-file limit. The inspection scale check compares every report from ten 2,000-file batches against one 20,000-file snapshot request and prints timings without imposing a machine-specific speed threshold. Override `MAGO_INSPECTION_BENCHMARK_FILES` to test another size between 2,001 and 25,000 files. The benchmark permits a 180-second extension callback and up to 2 GiB for the PHP worker; production memory requirements depend on source and method sizes. Licensed under [MIT](LICENSE).
 
 ## Inspect any PHP file or method
@@ -153,7 +160,13 @@ For larger indexes, `QueryBudgetExtension::inspectSnapshot($context->analysis, $
 Rust is the default computational backend on this development branch. The
 version-matched PHP SDK adapter remains. Missing native binaries are installed
 from the platform release asset into a shared cache after checksum verification.
-Linux x86_64 and both macOS architectures are covered by native-mode CI.
+Binaries are published for Linux x86_64 and arm64. **On macOS**, or if you prefer your
+own build, compile the engine once (needs [Rust](https://rustup.rs)). All three
+extensions then use it:
+
+```sh
+php vendor/byte-kitsune/mago-doctrine-query-budget/bin/install-native.php --build
+```
 
 See [native backend details](NATIVE_BACKEND.md) for offline installation, source
 builds, explicit reference-backend comparisons and the pending project-specific
