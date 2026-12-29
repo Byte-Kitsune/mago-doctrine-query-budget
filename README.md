@@ -13,7 +13,7 @@ Every release is checked against this floor and the latest compatible 1.x releas
 Requires PHP 8.2+ and Mago >=1.70.0,<2.0.0. Pin the release in your project:
 
 ```sh
-composer require --dev "carthage-software/mago:^1.70" byte-kitsune/mago-doctrine-query-budget:1.3.0-RC1
+composer require --dev "carthage-software/mago:^1.70" byte-kitsune/mago-doctrine-query-budget:1.3.0
 ```
 
 Add an extension host to `mago.toml`:
@@ -184,7 +184,7 @@ DBAL Connection/Statement and query-builder execution contracts count logical AP
 
 Arbitrary callback properties, complex returned callbacks, reflective invocation, unsupported consumers, unresolved dynamic types and unknown namespace fallback remain incomplete. These static bounds do not measure physical SQL: caches, middleware, transaction statements and deferred ORM behavior require runtime instrumentation for actual database counts.
 
-The [neutral callback corpus](tests/callback-effects-corpus) exercises 60 entrypoints, including query-free search classes, external-call continuation, real cycles, evaluation order and mutable captures. PHP/Rust fixture parity does not establish parity on your project. Engine 0.5.0-rc.1 is installed from the Architecture Graph v1.5.0-RC1 release assets; see [NATIVE_BACKEND.md](NATIVE_BACKEND.md) for offline installation and source builds.
+The [neutral callback corpus](tests/callback-effects-corpus) exercises 60 entrypoints, including query-free search classes, external-call continuation, real cycles, evaluation order and mutable captures. PHP/Rust fixture parity does not establish parity on your project. Engine 0.5.0 is installed from the Architecture Graph v1.5.0 release assets; see [NATIVE_BACKEND.md](NATIVE_BACKEND.md) for offline installation and source builds.
 
 ## Framework hooks and additional PHP consumers
 

@@ -1,18 +1,15 @@
 # Changelog
 
-## Unreleased
-
-- **No macOS binaries any more.** On a Mac, build the engine once with `bin/install-native.php --build` (needs Rust); all three extensions use the result. This also works on Linux. The error for a missing binary names the command.
-- Checks, builds and releases run locally with `tools/check.sh`, `tools/build-engine.sh` and `tools/release.sh`; the GitHub Actions workflows are removed.
-- GNU Linux binaries need glibc 2.28 or later, whatever machine builds them.
-
-## 1.3.0-RC1 — 2026-12-26
+## 1.3.0 — 2026-12-29
 
 - **Requires Mago 1.70 or later** (`^1.70`, previously `^1.50`). CI covers 1.70.0 and the latest 1.x release.
 - Fix the extension stopping in `mago language-server`: every edit kept a native budget session, and after 16 edits in one worker the engine refused the next one and Mago switched the analyzer plugins off. Sessions are now released with the analysis that owns them.
 - Partial applications are modeled: creating `f(?, $a)` evaluates the receiver and bound arguments once and runs no query; calling or piping into it charges the target. A `...` placeholder mixed with other arguments stays incomplete when invoked.
-- Shared engine 0.5.0-rc.1 (assets from Architecture Graph v1.5.0-RC1), built on the Mago 1.71.0 parser. It uses its own cache directory; update all companion packages together (Architecture Graph 1.5.0-RC1, Doctrine Query Budget 1.3.0-RC1, Symfony Wiring 1.4.0-RC1).
+- Shared engine 0.5.0 (assets from Architecture Graph v1.5.0), built on the Mago 1.71.0 parser. It uses its own cache directory; update all companion packages together (Architecture Graph 1.5.0, Doctrine Query Budget 1.3.0, Symfony Wiring 1.4.0).
 - The native parser accepts PHP 8.6 partial application placeholders (`f(?, $a)`, `f(name: ?)`). Such a file was reported as incomplete before.
+- **No macOS binaries any more.** On a Mac, build the engine once with `bin/install-native.php --build` (needs Rust); all three extensions use the result. This also works on Linux. The error for a missing binary names the command.
+- Checks, builds and releases run locally with `tools/check.sh`, `tools/build-engine.sh` and `tools/release.sh`; the GitHub Actions workflows are removed.
+- GNU Linux binaries need glibc 2.28 or later, whatever machine builds them.
 
 ## 1.2.2 — 2026-12-15
 
