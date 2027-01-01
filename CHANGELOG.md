@@ -1,12 +1,16 @@
 # Changelog
 
-## 1.3.0 — 2026-12-29
+## 1.3.0 — 2027-01-01
 
-- **Requires Mago 1.70 or later** (`^1.70`, previously `^1.50`). CI covers 1.70.0 and the latest 1.x release.
+- **Requires Mago 1.70 or later** (`^1.70`, previously `^1.50`). Tested with 1.70.0 and 1.74.1.
+- **The analysis is more than twice as fast** (19.1 s → 7.7 s on a synthetic 3,600-file project, where Mago alone takes 1.3 s), and the engine needs 1 GB instead of 5 GB of memory there. Reports are unchanged:
+  - Syntax trees use a compact shared representation.
+  - Host type queries are batched per evaluated method first and per file after that, including variables passed as arguments. The types of closures are no longer requested because they are never objects.
+  - Sources are released after indexing instead of being kept until the analysis ends.
 - Fix the extension stopping in `mago language-server`: every edit kept a native budget session, and after 16 edits in one worker the engine refused the next one and Mago switched the analyzer plugins off. Sessions are now released with the analysis that owns them.
 - Partial applications are modeled: creating `f(?, $a)` evaluates the receiver and bound arguments once and runs no query; calling or piping into it charges the target. A `...` placeholder mixed with other arguments stays incomplete when invoked.
-- Shared engine 0.5.0 (assets from Architecture Graph v1.5.0), built on the Mago 1.71.0 parser. It uses its own cache directory; update all companion packages together (Architecture Graph 1.5.0, Doctrine Query Budget 1.3.0, Symfony Wiring 1.4.0).
-- The native parser accepts PHP 8.6 partial application placeholders (`f(?, $a)`, `f(name: ?)`). Such a file was reported as incomplete before.
+- Shared engine 0.5.0 (assets from Architecture Graph v1.5.0), built on the Mago 1.74.1 parser. It uses its own cache directory; update all companion packages together (Architecture Graph 1.5.0, Doctrine Query Budget 1.3.0, Symfony Wiring 1.4.0).
+- The native parser accepts PHP 8.6 partial application placeholders (`f(?, $a)`, `f(name: ?)`). Such a file was reported as incomplete before. The same holds for `clone(object: $a)`, non-ASCII heredoc labels and other syntax that Mago fixed up to 1.74.1.
 - **No macOS binaries any more.** On a Mac, build the engine once with `bin/install-native.php --build` (needs Rust); all three extensions use the result. This also works on Linux. The error for a missing binary names the command.
 - Checks, builds and releases run locally with `tools/check.sh`, `tools/build-engine.sh` and `tools/release.sh`; the GitHub Actions workflows are removed.
 - GNU Linux binaries need glibc 2.28 or later, whatever machine builds them.

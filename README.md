@@ -1,6 +1,6 @@
 # Mago Doctrine Query Budget
 
-Conservative database-statement estimates for PHP entrypoints in [Mago](https://mago.carthage.software/1.71.0/en/). This package is an **Analyzer** plugin. It follows modeled calls from controllers and commands, reports lower and upper bounds, and marks unknown paths explicitly. It never executes PHP or connects to a database.
+Conservative database-statement estimates for PHP entrypoints in [Mago](https://mago.carthage.software/1.74.1/en/). This package is an **Analyzer** plugin. It follows modeled calls from controllers and commands, reports lower and upper bounds, and marks unknown paths explicitly. It never executes PHP or connects to a database.
 
 The [runnable report example](examples/README.md) shows why two harmless-looking service calls can cross a query budget, and why an ORM result cannot always get a finite static upper bound.
 
@@ -113,7 +113,7 @@ After a PHP source run, the Analyzer emits one `analysis-attestation` note with 
 
 ## Use it in the editor
 
-`mago language-server` (experimental since Mago 1.70) runs this extension on every edit. The worker reads its configuration once, so list those files in `mago.toml`; Mago then reloads the project when they change:
+`mago language-server` (experimental since Mago 1.70) runs this extension while you edit; since Mago 1.74.1 its after-analysis checks follow once you pause for a second. The worker reads its configuration once, so list those files in `mago.toml`; Mago then reloads the project when they change:
 
 ```toml
 [language-server]

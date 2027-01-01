@@ -93,7 +93,8 @@ final class Program
                 if (!str_ends_with($file->file, '.php')) continue;
                 if ($file->size > 1_048_576) { $batch[] = [$file->file, null, 'source file exceeds one MiB']; continue; }
                 try {
-                    $contents = $file->getSourceFile()->contents;
+                    // The analysis keeps every fetched snapshot; a copy lets this one go after its batch.
+                    $contents = (clone $file)->getSourceFile()->contents;
                 } catch (\Throwable $error) { $batch[] = [$file->file, null, $error::class]; continue; }
                 // A source that cannot be JSON-encoded failed the per-file request the same way.
                 if (preg_match('//u', $contents) !== 1) { $batch[] = [$file->file, null, \PhpParser\Error::class]; continue; }
